@@ -1,0 +1,143 @@
+name: Cross-Platform Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Build Windows EXE
+        run: cmd /c build.bat
+      - name: Prepare Windows release asset
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "${{ inputs.tag }}" }
+          if (-not $tag) { $tag = "v1.0.0" }
+          New-Item -ItemType Directory -Force -Path release_assets | Out-Null
+          Copy-Item dist\NullCrypt101.exe "release_assets\nullcrypt-101-$tag-windows-x64.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-asset
+          path: release_assets/*
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install Linux Tk & Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run tests
+        run: xvfb-run -a python -m unittest discover -s tests -v
+      - name: Build Linux binary
+        run: |
+          chmod +x build.sh launcher.sh
+          ./build.sh
+      - name: Prepare Linux release assets
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [ "${{ github.ref_type }}" != "tag" ]; then TAG="${{ inputs.tag }}"; fi
+          TAG="${TAG:-v1.0.0}"
+          mkdir -p release_assets
+          cp dist/NullCrypt101 "release_assets/nullcrypt-101-${TAG}-linux-x64"
+          chmod +x "release_assets/nullcrypt-101-${TAG}-linux-x64"
+          tar -czf "release_assets/nullcrypt-101-${TAG}-linux-x64.tar.gz" -C dist NullCrypt101
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-asset
+          path: release_assets/*
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Build macOS App Bundle
+        run: |
+          chmod +x build.sh launcher.sh
+          ./build.sh
+      - name: Prepare macOS release asset
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [ "${{ github.ref_type }}" != "tag" ]; then TAG="${{ inputs.tag }}"; fi
+          TAG="${TAG:-v1.0.0}"
+          mkdir -p release_assets
+          if [ -d "dist/NullCrypt101.app" ]; then
+            ditto -c -k --sequesterRsrc --keepParent dist/NullCrypt101.app "release_assets/nullcrypt-101-${TAG}-macos-arm64.zip"
+          else
+            zip -j "release_assets/nullcrypt-101-${TAG}-macos-arm64.zip" dist/NullCrypt101
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-asset
+          path: release_assets/*
+
+  publish-release:
+    needs: [build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: all_assets
+          merge-multiple: true
+      - name: Build portable source bundle & SHA256SUMS
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [ "${{ github.ref_type }}" != "tag" ]; then TAG="${{ inputs.tag }}"; fi
+          TAG="${TAG:-v1.0.0}"
+          mkdir -p pkg_tmp/nullcrypt-101
+          cp -r core ui assets data tests main.py launcher.bat launcher.sh requirements.txt build.bat build.sh README.md CHANGELOG.md LICENSE pkg_tmp/nullcrypt-101/
+          (cd pkg_tmp && zip -r "../all_assets/nullcrypt-101-${TAG}-portable.zip" nullcrypt-101)
+          (cd all_assets && sha256sum * > SHA256SUMS.txt)
+          ls -lh all_assets
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.ref_name }}"
+          if [ "${{ github.ref_type }}" != "tag" ]; then TAG="${{ inputs.tag }}"; fi
+          TAG="${TAG:-v1.0.0}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" all_assets/* --clobber
+          else
+            gh release create "$TAG" all_assets/* --title "NULLCRYPT 101 $TAG" --notes-file CHANGELOG.md
+          fi

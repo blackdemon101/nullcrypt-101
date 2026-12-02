@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*$py.class
+build/
+dist/
+*.spec
+nullcrypt.log*
+data/vault.nullcrypt
+data/settings.json
+data/activity.json
+output/
+.pytest_cache/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
